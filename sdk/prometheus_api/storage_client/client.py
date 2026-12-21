@@ -152,7 +152,10 @@ class StorageClient:
 
         # Make request with retry logic
         last_error = None
-        for attempt in range(self.config.max_retries + 1):
+        # Refreshing the token after a 401 is not a retry of a failed request, so it gets its
+        # own attempt: with max_retries=0 the loop would otherwise end after the refresh,
+        # with no request left to send.
+        for attempt in range(max(self.config.max_retries, 1) + 1):
             # Build the auth headers on every attempt, so a retry after a token refresh
             # sends the new token instead of the one the server just rejected.
             headers = self._auth_handler.get_headers()

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+
 import httpx
 import pytest
 
@@ -238,3 +239,181 @@ async def test_async_request_retries_a_401_with_the_refreshed_token():
 
     assert response.json() == {"id": 1}
     assert seen == [("Bearer old-token", "abc"), ("Bearer new-token", "abc")]
+
+
+def zero_retry_config() -> ConnectionConfig:
+    return managed_config().model_copy(update={"max_retries": 0})
+
+
+def test_sync_401_refresh_retries_even_when_max_retries_is_zero():
+    """Covers REQ-001-11: the retry after a token refresh does not depend on max_retries."""
+    seen = []
+    config = zero_retry_config()
+    client = StorageClient(config)
+    client._http_client = httpx.Client(
+        base_url=config.base_url, transport=httpx.MockTransport(managed_handler(seen))
+    )
+    client._auth_handler = AuthHandler(config, client._http_client)
+
+    response = client._request("GET", "/records/1", headers={"X-Trace": "abc"})
+
+    assert response.json() == {"id": 1}
+    assert seen == [("Bearer old-token", "abc"), ("Bearer new-token", "abc")]
+
+
+async def test_async_401_refresh_retries_even_when_max_retries_is_zero():
+    """Covers REQ-001-11: the async client also retries after a refresh with max_retries=0."""
+    seen = []
+    config = zero_retry_config()
+    client = AsyncStorageClient(config)
+    client._http_client = httpx.AsyncClient(
+        base_url=config.base_url, transport=httpx.MockTransport(managed_handler(seen))
+    )
+    client._auth_handler = AsyncAuthHandler(config, client._http_client)
+
+    response = await client._request("GET", "/records/1", headers={"X-Trace": "abc"})
+
+    assert response.json() == {"id": 1}
+    assert seen == [("Bearer old-token", "abc"), ("Bearer new-token", "abc")]
+
+
+def rejecting_handler(seen):
+    """Hand out a fresh token on each exchange, and answer 401 to every request."""
+    count = iter(range(1, 100))
+
+    def handler(request):
+        if request.url.path.endswith("/oauth/tokens"):
+            return httpx.Response(200, text=f"token-{next(count)}")
+        seen.append(request.headers["authorization"])
+        return httpx.Response(401, json={"error": "nope"})
+
+    return handler
+
+
+@pytest.mark.parametrize("max_retries", [0, 2])
+async def test_401_after_one_refresh_raises_authentication_error(max_retries):
+    """Covers REQ-001-11: a 401 that survives the refresh is an AuthenticationError, not a retry loop."""
+    config = managed_config().model_copy(update={"max_retries": max_retries})
+    sync_seen, async_seen = [], []
+    sync = StorageClient(config)
+    sync._http_client = httpx.Client(
+        base_url=config.base_url, transport=httpx.MockTransport(rejecting_handler(sync_seen))
+    )
+    sync._auth_handler = AuthHandler(config, sync._http_client)
+    asynchronous = AsyncStorageClient(config)
+    asynchronous._http_client = httpx.AsyncClient(
+        base_url=config.base_url, transport=httpx.MockTransport(rejecting_handler(async_seen))
+    )
+    asynchronous._auth_handler = AsyncAuthHandler(config, asynchronous._http_client)
+
+    with pytest.raises(AuthenticationError):
+        sync._request("GET", "/records/1")
+    with pytest.raises(AuthenticationError):
+        await asynchronous._request("GET", "/records/1")
+
+    assert sync_seen == async_seen == ["Bearer token-1", "Bearer token-2"]
+
+
+async def test_connection_errors_are_not_retried_when_max_retries_is_zero():
+    """Covers REQ-001-10: max_retries=0 still means one attempt for a connection failure."""
+    calls = []
+
+    def handler(request):
+        if request.url.path.endswith("/oauth/tokens"):
+            return httpx.Response(200, text="token-1")
+        calls.append(request)
+        raise httpx.ConnectError("refused", request=request)
+
+    config = zero_retry_config()
+    sync = StorageClient(config)
+    sync._http_client = httpx.Client(
+        base_url=config.base_url, transport=httpx.MockTransport(handler)
+    )
+    sync._auth_handler = AuthHandler(config, sync._http_client)
+    asynchronous = AsyncStorageClient(config)
+    asynchronous._http_client = httpx.AsyncClient(
+        base_url=config.base_url, transport=httpx.MockTransport(handler)
+    )
+    asynchronous._auth_handler = AsyncAuthHandler(config, asynchronous._http_client)
+
+    with pytest.raises(StorageClientError, match="after 0 retries"):
+        sync._request("GET", "/records/1")
+    with pytest.raises(StorageClientError, match="after 0 retries"):
+        await asynchronous._request("GET", "/records/1")
+
+    assert len(calls) == 2
+
+
+class Clock:
+    """A stand-in for the ``time`` module as the auth module sees it."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+def counting_token_handler(exchanges):
+    def handler(request):
+        exchanges.append(request)
+        return httpx.Response(200, text=f"token-{len(exchanges)}")
+
+    return handler
+
+
+async def test_managed_token_is_cached_then_refreshed_five_minutes_before_expiry(monkeypatch):
+    """Covers REQ-001-11: a token is cached, and refreshed once it is within 300 s of expiry."""
+    clock = Clock(1_000_000.0)
+    monkeypatch.setattr("prometheus_api.storage_client.auth.time", clock)
+    config = managed_config()
+    sync_exchanges, async_exchanges = [], []
+    sync_auth = AuthHandler(
+        config,
+        httpx.Client(
+            base_url=config.base_url,
+            transport=httpx.MockTransport(counting_token_handler(sync_exchanges)),
+        ),
+    )
+    async_auth = AsyncAuthHandler(
+        config,
+        httpx.AsyncClient(
+            base_url=config.base_url,
+            transport=httpx.MockTransport(counting_token_handler(async_exchanges)),
+        ),
+    )
+
+    first = (sync_auth.get_headers(), await async_auth.get_headers())
+    clock.now += 3600 - 301  # one second before the refresh window opens
+    cached = (sync_auth.get_headers(), await async_auth.get_headers())
+    clock.now += 1  # exactly 300 s before expiry
+    refreshed = (sync_auth.get_headers(), await async_auth.get_headers())
+
+    assert [h["Authorization"] for h in first] == ["Bearer token-1"] * 2
+    assert cached == first
+    assert [h["Authorization"] for h in refreshed] == ["Bearer token-2"] * 2
+    assert len(sync_exchanges) == len(async_exchanges) == 2
+
+
+def test_a_supplied_jwt_is_never_refreshed(monkeypatch):
+    """Covers REQ-001-11: a caller-supplied jwt_token is not managed, so it is not exchanged."""
+    clock = Clock(1_000_000.0)
+    monkeypatch.setattr("prometheus_api.storage_client.auth.time", clock)
+    exchanges = []
+    config = ConnectionConfig(
+        organization_id=1, project_id=2, jwt_token="supplied", base_url="http://nexus.test/api/v1"
+    )
+    auth = AuthHandler(
+        config,
+        httpx.Client(
+            base_url=config.base_url,
+            transport=httpx.MockTransport(counting_token_handler(exchanges)),
+        ),
+    )
+
+    first = auth.get_headers()
+    clock.now += 10 * 3600
+    later = auth.get_headers()
+
+    assert first == later == {"Authorization": "Bearer supplied"}
+    assert exchanges == []
