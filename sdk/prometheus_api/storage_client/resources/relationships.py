@@ -12,15 +12,85 @@
 
 """Relationships resource for synchronous operations."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from deeplynx_nexus_client.api.edge import api_create_an_edge
+from deeplynx_nexus_client.api.edge import api_create_many_edges
 from deeplynx_nexus_client.api.edge import api_delete_edge_by_id
 from deeplynx_nexus_client.api.edge import api_get_edge_by_id
+from deeplynx_nexus_client.api.edge import api_get_edge_by_relationship
+from deeplynx_nexus_client.api.project_relationship import api_create_a_relationship_project
+from deeplynx_nexus_client.api.project_relationship import api_get_all_relationships_project
 from deeplynx_nexus_client.api.record import api_get_edges_by_record
 from deeplynx_nexus_client.api.record import api_get_graph_data_for_record
+from deeplynx_nexus_client.models import CreateEdgeRequestDto, CreateRelationshipRequestDto
+from deeplynx_nexus_client.types import UNSET
 from ..models.relationship import Relationship, RelationshipCreate
 from ..exceptions import StorageClientError
-from ..nexus_routing import _relative_path
+from ..nexus_routing import generated_request
 from .base import BaseResource
+
+Request = Tuple[str, str, Dict[str, Any]]
+
+
+def create_edge_request(
+    organization_id: int, project_id: int, payload: Dict[str, Any], data_source_id: Any
+) -> Request:
+    """The edge-create request as ``(method, path, request kwargs)``.
+
+    ``payload`` is the edge body with the route's snake_case keys (``origin_id``,
+    ``destination_id``, ``properties`` and optionally ``relationship_id``).
+    """
+    return generated_request(
+        api_create_an_edge,
+        organization_id,
+        project_id,
+        body=CreateEdgeRequestDto.from_dict(payload),
+        data_source_id=data_source_id,
+    )
+
+
+def bulk_edge_request(
+    organization_id: int, project_id: int, payloads: List[Dict[str, Any]], data_source_id: Any
+) -> Request:
+    """The bulk edge-create request as ``(method, path, request kwargs)``."""
+    return generated_request(
+        api_create_many_edges,
+        organization_id,
+        project_id,
+        body=[CreateEdgeRequestDto.from_dict(payload) for payload in payloads],
+        data_source_id=data_source_id,
+    )
+
+
+def find_edge_request(
+    organization_id: int, project_id: int, from_item_id: int, to_item_id: int
+) -> Request:
+    """The edge-by-endpoints request as ``(method, path, request kwargs)``.
+
+    ``hideArchived`` is left unset, so the server's default applies, as before.
+    """
+    return generated_request(
+        api_get_edge_by_relationship,
+        organization_id,
+        project_id,
+        origin_id=from_item_id,
+        destination_id=to_item_id,
+        hide_archived=UNSET,
+    )
+
+
+def list_relationship_types_request(project_id: int) -> Request:
+    """The project's relationship-type listing as ``(method, path, request kwargs)``."""
+    return generated_request(api_get_all_relationships_project, project_id, hide_archived=UNSET)
+
+
+def create_relationship_type_request(project_id: int, name: str) -> Request:
+    """The relationship-type create request; the description repeats the name."""
+    return generated_request(
+        api_create_a_relationship_project,
+        project_id,
+        body=CreateRelationshipRequestDto(name=name, description=name),
+    )
 
 
 class RelationshipsResource(BaseResource):
@@ -47,11 +117,11 @@ class RelationshipsResource(BaseResource):
         """
         payload = self._edge_payload(relationship)
 
-        params: Dict[str, Any] = {"dataSourceId": self._client._get_data_source_id()}
-
-        response = self._client._request(
-            "POST", f"{self._base_path}/edges", json=payload, params=params
+        organization_id, project_id = self._scope()
+        method, path, request = create_edge_request(
+            organization_id, project_id, payload, self._client._get_data_source_id()
         )
+        response = self._client._request(method, path, **request)
 
         data = response.json()
 
@@ -88,11 +158,10 @@ class RelationshipsResource(BaseResource):
         type_id = self._find_relationship_type(name)
         if type_id is None:
             try:
-                response = self._client._request(
-                    "POST",
-                    self._relationship_types_path,
-                    json={"name": name, "description": name},
+                method, path, request = create_relationship_type_request(
+                    self._client.config.project_id, name
                 )
+                response = self._client._request(method, path, **request)
                 type_id = int(response.json()["id"])
             except StorageClientError:
                 type_id = self._find_relationship_type(name)
@@ -102,16 +171,13 @@ class RelationshipsResource(BaseResource):
         return type_id
 
     def _find_relationship_type(self, name: str) -> Optional[int]:
-        response = self._client._request("GET", self._relationship_types_path)
+        method, path, request = list_relationship_types_request(self._client.config.project_id)
+        response = self._client._request(method, path, **request)
         data = response.json()
         for relationship_type in data if isinstance(data, list) else []:
             if relationship_type.get("name") == name and not relationship_type.get("isArchived"):
                 return int(relationship_type["id"])
         return None
-
-    @property
-    def _relationship_types_path(self) -> str:
-        return f"/projects/{self._client.config.project_id}/relationships"
 
     def find_edge(self, from_item_id: int, to_item_id: int) -> Optional[Relationship]:
         """Return the edge from *from_item_id* to *to_item_id*, or ``None`` if there is none.
@@ -121,11 +187,11 @@ class RelationshipsResource(BaseResource):
         result, so any failed lookup returns ``None``: the edge could not be confirmed.
         """
         try:
-            response = self._client._request(
-                "GET",
-                f"{self._base_path}/edges/by-relationship",
-                params={"originId": from_item_id, "destinationId": to_item_id},
+            organization_id, project_id = self._scope()
+            method, path, request = find_edge_request(
+                organization_id, project_id, from_item_id, to_item_id
             )
+            response = self._client._request(method, path, **request)
         except StorageClientError:
             return None
         data = response.json()
@@ -177,11 +243,11 @@ class RelationshipsResource(BaseResource):
         """
         payload = [self._edge_payload(rel) for rel in relationships]
 
-        params = {"dataSourceId": self._client._get_data_source_id()}
-
-        response = self._client._request(
-            "POST", f"{self._base_path}/edges/bulk", json=payload, params=params
+        organization_id, project_id = self._scope()
+        method, path, request = bulk_edge_request(
+            organization_id, project_id, payload, self._client._get_data_source_id()
         )
+        response = self._client._request(method, path, **request)
 
         data = response.json()
 
@@ -260,12 +326,14 @@ class RelationshipsResource(BaseResource):
         organization_id, project_id = self._scope()
         # The generated operation parses the body as a graph object and fails on any other JSON
         # type, so only its request is used; the body is returned as the server sent it.
-        request = api_get_graph_data_for_record._get_kwargs(
-            organization_id, project_id, int(item_id), depth=int(depth)
+        method, path, request = generated_request(
+            api_get_graph_data_for_record,
+            organization_id,
+            project_id,
+            int(item_id),
+            depth=int(depth),
         )
-        response = self._client._request(
-            request["method"].upper(), _relative_path(request["url"]), params=request["params"]
-        )
+        response = self._client._request(method, path, **request)
         try:
             body = response.json()
         except ValueError as exc:

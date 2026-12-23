@@ -19,7 +19,14 @@ from deeplynx_nexus_client.api.record import api_get_edges_by_record
 from deeplynx_nexus_client.api.record import api_get_graph_data_for_record
 from ..models.relationship import Relationship, RelationshipCreate
 from ..exceptions import StorageClientError
-from ..nexus_routing import _relative_path
+from ..nexus_routing import generated_request
+from ..resources.relationships import (
+    bulk_edge_request,
+    create_edge_request,
+    create_relationship_type_request,
+    find_edge_request,
+    list_relationship_types_request,
+)
 from .base import AsyncBaseResource
 
 
@@ -30,11 +37,11 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         """Create a new relationship between two items asynchronously."""
         payload = await self._edge_payload(relationship)
 
-        params: Dict[str, Any] = {"dataSourceId": await self._client._get_data_source_id()}
-
-        response = await self._client._request(
-            "POST", f"{self._base_path}/edges", json=payload, params=params
+        organization_id, project_id = self._scope()
+        method, path, request = create_edge_request(
+            organization_id, project_id, payload, await self._client._get_data_source_id()
         )
+        response = await self._client._request(method, path, **request)
 
         data = response.json()
 
@@ -71,11 +78,10 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         type_id = await self._find_relationship_type(name)
         if type_id is None:
             try:
-                response = await self._client._request(
-                    "POST",
-                    self._relationship_types_path,
-                    json={"name": name, "description": name},
+                method, path, request = create_relationship_type_request(
+                    self._client.config.project_id, name
                 )
+                response = await self._client._request(method, path, **request)
                 type_id = int(response.json()["id"])
             except StorageClientError:
                 type_id = await self._find_relationship_type(name)
@@ -85,16 +91,13 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         return type_id
 
     async def _find_relationship_type(self, name: str) -> Optional[int]:
-        response = await self._client._request("GET", self._relationship_types_path)
+        method, path, request = list_relationship_types_request(self._client.config.project_id)
+        response = await self._client._request(method, path, **request)
         data = response.json()
         for relationship_type in data if isinstance(data, list) else []:
             if relationship_type.get("name") == name and not relationship_type.get("isArchived"):
                 return int(relationship_type["id"])
         return None
-
-    @property
-    def _relationship_types_path(self) -> str:
-        return f"/projects/{self._client.config.project_id}/relationships"
 
     async def find_edge(self, from_item_id: int, to_item_id: int) -> Optional[Relationship]:
         """Return the edge from *from_item_id* to *to_item_id*, or ``None`` if there is none.
@@ -104,11 +107,11 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         result, so any failed lookup returns ``None``: the edge could not be confirmed.
         """
         try:
-            response = await self._client._request(
-                "GET",
-                f"{self._base_path}/edges/by-relationship",
-                params={"originId": from_item_id, "destinationId": to_item_id},
+            organization_id, project_id = self._scope()
+            method, path, request = find_edge_request(
+                organization_id, project_id, from_item_id, to_item_id
             )
+            response = await self._client._request(method, path, **request)
         except StorageClientError:
             return None
         data = response.json()
@@ -145,11 +148,11 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         """Create multiple relationships in a single request asynchronously."""
         payload = [await self._edge_payload(rel) for rel in relationships]
 
-        params = {"dataSourceId": await self._client._get_data_source_id()}
-
-        response = await self._client._request(
-            "POST", f"{self._base_path}/edges/bulk", json=payload, params=params
+        organization_id, project_id = self._scope()
+        method, path, request = bulk_edge_request(
+            organization_id, project_id, payload, await self._client._get_data_source_id()
         )
+        response = await self._client._request(method, path, **request)
 
         data = response.json()
 
@@ -228,12 +231,14 @@ class AsyncRelationshipsResource(AsyncBaseResource):
         organization_id, project_id = self._scope()
         # The generated operation parses the body as a graph object and fails on any other JSON
         # type, so only its request is used; the body is returned as the server sent it.
-        request = api_get_graph_data_for_record._get_kwargs(
-            organization_id, project_id, int(item_id), depth=int(depth)
+        method, path, request = generated_request(
+            api_get_graph_data_for_record,
+            organization_id,
+            project_id,
+            int(item_id),
+            depth=int(depth),
         )
-        response = await self._client._request(
-            request["method"].upper(), _relative_path(request["url"]), params=request["params"]
-        )
+        response = await self._client._request(method, path, **request)
         try:
             body = response.json()
         except ValueError as exc:
