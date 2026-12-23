@@ -26,6 +26,7 @@ from deeplynx_nexus_client.models import RecordResponseDto
 from ..models.item import Item, ItemCreate, ItemUpdate, record_from_raw
 from ..models.pagination import Page
 from ..exceptions import StorageClientError
+from ..resources.items import list_request
 from ..paging import check_list_filters, check_page_size, parse_paginated
 from .base import AsyncBaseResource
 
@@ -87,16 +88,9 @@ class AsyncItemsResource(AsyncBaseResource):
         """List items with pagination asynchronously."""
         check_list_filters(filters)
         check_page_size(page_size)
-        # ``filters`` is free-form, so the request is built here rather than through the typed
-        # generated operation; the response is still parsed through the generated record model.
-        params: Dict[str, Any] = {"PageNumber": page, "PageSize": page_size}
-
-        if filters:
-            params.update(filters)
-
-        response = await self._client._request(
-            "GET", f"{self._base_path}/records/paginated", params=params
-        )
+        organization_id, project_id = self._scope()
+        method, path, request = list_request(organization_id, project_id, page, page_size, filters)
+        response = await self._client._request(method, path, **request)
 
         return self._parse_paginated_items(response.json(), page, page_size)
 

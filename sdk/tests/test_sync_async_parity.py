@@ -718,7 +718,7 @@ async def test_recent_and_list_encode_their_query_strings_as_the_server_expects(
     )
     listed = (
         "/organizations/1/projects/2/records/paginated"
-        "?PageNumber=2&PageSize=5&hideArchived=true&isInsightEligible=false"
+        "?hideArchived=true&isInsightEligible=false&PageNumber=2&PageSize=5"
     )
     base = "http://deeplynx.test/api/v1"
     assert urls == [base + recent, base + listed, base + recent, base + listed]

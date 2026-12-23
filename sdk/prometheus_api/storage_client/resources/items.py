@@ -12,20 +12,60 @@
 
 """Items resource for synchronous operations."""
 
-from typing import Dict, Iterator, List, Optional, Any
+from typing import Dict, Iterator, List, Optional, Any, Tuple
 from deeplynx_nexus_client.api.record import api_attach_a_tag
 from deeplynx_nexus_client.api.record import api_create_a_record
 from deeplynx_nexus_client.api.record import api_create_many_records
 from deeplynx_nexus_client.api.record import api_delete_a_record
 from deeplynx_nexus_client.api.record import api_get_a_record
+from deeplynx_nexus_client.api.record import api_get_all_records_paginated
 from deeplynx_nexus_client.api.record import api_unattach_a_tag
 from deeplynx_nexus_client.api.record import api_update_a_record
 from deeplynx_nexus_client.models import RecordResponseDto
+from deeplynx_nexus_client.types import UNSET
 from ..models.item import Item, ItemCreate, ItemUpdate, record_from_raw
 from ..models.pagination import Page
 from ..exceptions import StorageClientError
+from ..nexus_routing import generated_request
 from ..paging import check_list_filters, check_page_size, parse_paginated
 from .base import BaseResource
+
+# The filters ``items.list`` takes, as the generated operation's argument names.
+_LIST_FILTER_ARGUMENTS = {
+    "dataSourceId": "data_source_id",
+    "fileType": "file_type",
+    "hideArchived": "hide_archived",
+    "isInsightEligible": "is_insight_eligible",
+}
+
+
+def list_request(
+    organization_id: int,
+    project_id: int,
+    page: int,
+    page_size: int,
+    filters: Optional[Dict[str, Any]],
+) -> Tuple[str, str, Dict[str, Any]]:
+    """The paginated-records request as ``(method, path, request kwargs)``.
+
+    Built from the generated operation. Only the filters the caller gave are sent (the others are UNSET), so
+    the server's own defaults apply, as when the request was built by hand. A filter
+    whose value is ``None`` is left out. ``filters`` must already have passed
+    ``check_list_filters``.
+    """
+    # The generated operation always sends ``hideArchived`` and ``isInsightEligible`` (with its
+    # own defaults) unless they are UNSET, so every filter starts UNSET.
+    arguments: Dict[str, Any] = {name: UNSET for name in _LIST_FILTER_ARGUMENTS.values()}
+    for key, value in (filters or {}).items():
+        arguments[_LIST_FILTER_ARGUMENTS[key]] = value
+    return generated_request(
+        api_get_all_records_paginated,
+        organization_id,
+        project_id,
+        page_number=page,
+        page_size=page_size,
+        **arguments,
+    )
 
 
 class ItemsResource(BaseResource):
@@ -156,16 +196,9 @@ class ItemsResource(BaseResource):
         """
         check_list_filters(filters)
         check_page_size(page_size)
-        # ``filters`` is free-form, so the request is built here rather than through the typed
-        # generated operation; the response is still parsed through the generated record model.
-        params: Dict[str, Any] = {"PageNumber": page, "PageSize": page_size}
-
-        if filters:
-            params.update(filters)
-
-        response = self._client._request(
-            "GET", f"{self._base_path}/records/paginated", params=params
-        )
+        organization_id, project_id = self._scope()
+        method, path, request = list_request(organization_id, project_id, page, page_size, filters)
+        response = self._client._request(method, path, **request)
 
         return self._parse_paginated_items(response.json(), page, page_size)
 
