@@ -624,6 +624,32 @@ class TestRelationships:
                 except Exception as cleanup_error:
                     print(f"Warning: Failed to cleanup relationship {rel_id}: {cleanup_error}")
 
+    def test_bulk_create_and_find_edge(self, client, test_items):
+        """Covers REQ-003-15 and REQ-003-16: bulk create, then look the edge up by its ends."""
+        origin, destination = test_items[1], test_items[2]  # no other test links this pair
+
+        created = client.relationships.bulk_create(
+            [
+                RelationshipCreate(
+                    from_item_id=origin.id,
+                    to_item_id=destination.id,
+                    relationship_type="test_relationship",
+                    properties={"_test_suite_marker": TEST_MARKER, "_test_run_id": TEST_RUN_ID},
+                )
+            ]
+        )
+        try:
+            assert [(r.from_item_id, r.to_item_id) for r in created] == [
+                (origin.id, destination.id)
+            ]
+            found = client.relationships.find_edge(origin.id, destination.id)
+            assert found is not None
+            assert found.id == created[0].id
+            assert client.relationships.find_edge(destination.id, origin.id) is None
+        finally:
+            for relationship in created:
+                client.relationships.delete(relationship.id)
+
     def test_get_item_relationships(self, client, test_items):
         """Test retrieving relationships for an item."""
         # Use items 2 and 3 for this test (different from test_create_relationship)
