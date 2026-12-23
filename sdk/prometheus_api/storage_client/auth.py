@@ -13,10 +13,29 @@
 """Authentication handlers for the storage client."""
 
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 import httpx
+from deeplynx_nexus_client.api.token import api_create_token
+from deeplynx_nexus_client.models import CreateTokenDto
 from .connection import ConnectionConfig
 from .exceptions import AuthenticationError
+from .nexus_routing import generated_request
+
+
+def token_request(config: ConnectionConfig) -> Tuple[str, str, Dict[str, Any]]:
+    """The token request as ``(method, path, request kwargs)``, from the generated operation.
+
+    The body is the API key and secret with no expiry, so the server's default applies. It is
+    sent on the plain httpx client, not through the storage client's ``_request``, because no
+    token exists yet to authenticate with.
+    """
+    body = CreateTokenDto(
+        # Both are set whenever the handler gets here (``_refresh_token`` checks ``uses_api_key``).
+        api_key=config.api_key,  # type: ignore[arg-type]
+        api_secret=config.api_secret,  # type: ignore[arg-type]
+        expiration_minutes=None,
+    )
+    return generated_request(api_create_token, body=body)
 
 
 class AuthHandler:
@@ -61,16 +80,9 @@ class AuthHandler:
             raise AuthenticationError("Cannot refresh token without API credentials")
 
         try:
-            # DeepLynx uses /oauth/tokens endpoint with JSON body
+            _, path, request = token_request(self.config)
             response = self.client.post(
-                f"{self.config.base_url}/oauth/tokens",
-                json={
-                    "apiKey": self.config.api_key,
-                    "apiSecret": self.config.api_secret,
-                    "expirationMinutes": None,  # Use default expiration
-                },
-                headers={"Content-Type": "application/json"},
-                timeout=self.config.timeout,
+                f"{self.config.base_url}{path}", timeout=self.config.timeout, **request
             )
             response.raise_for_status()
 
@@ -136,16 +148,9 @@ class AsyncAuthHandler:
             raise AuthenticationError("Cannot refresh token without API credentials")
 
         try:
-            # DeepLynx uses /oauth/tokens endpoint with JSON body
+            _, path, request = token_request(self.config)
             response = await self.client.post(
-                f"{self.config.base_url}/oauth/tokens",
-                json={
-                    "apiKey": self.config.api_key,
-                    "apiSecret": self.config.api_secret,
-                    "expirationMinutes": None,  # Use default expiration
-                },
-                headers={"Content-Type": "application/json"},
-                timeout=self.config.timeout,
+                f"{self.config.base_url}{path}", timeout=self.config.timeout, **request
             )
             response.raise_for_status()
 
