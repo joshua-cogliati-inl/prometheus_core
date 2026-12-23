@@ -396,6 +396,24 @@ class TestSearch:
         assert results.items is not None
         assert results.page_info is not None
 
+    @pytest.mark.parametrize(
+        "keys",
+        [("Filter", "Operator", "Value"), ("filter", "operator", "value")],
+        ids=["PascalCase", "camelCase"],
+    )
+    def test_advanced_query_accepts_filter_keys_in_either_case(self, client, test_items, keys):
+        """Covers REQ-002-14 and REQ-002-21: the server takes the camelCase filter body."""
+        key_filter, key_operator, key_value = keys
+        target = test_items[2].name  # "Test Item Gamma"; no other test renames it
+        result = client.search.advanced_query(
+            filters=[{key_filter: "name", key_operator: "LIKE", key_value: target}],
+            project_ids=[client.config.project_id],
+            page_size=50,
+        )
+        names = {item.name for item in result.items}
+        assert target in names
+        assert test_items[1].name not in names
+
     def test_search_recent(self, client, test_items):
         """Covers REQ-002-15: recent returns the newest items first, capped at ``limit``."""
         recent = client.search.recent(limit=10)
