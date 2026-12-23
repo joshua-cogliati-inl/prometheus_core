@@ -20,6 +20,7 @@ from ..models.item import Item
 from ..models.pagination import Page, PageInfo
 from .. import paging
 from ..paging import parse_paginated
+from ..resources.search import advanced_request, query_request, recent_request
 from .base import AsyncBaseResource
 
 
@@ -28,16 +29,9 @@ class AsyncSearchResource(AsyncBaseResource):
 
     async def query(self, query: str, page: int = 1, page_size: int = 100) -> Page[Item]:
         """Perform a simple text search across items asynchronously."""
-        params = {
-            "userQuery": query,
-            "projectIds": [self._client.config.project_id],
-        }
-
-        response = await self._client._request(
-            "GET",
-            f"/organizations/{self._client.config.organization_id}/query/records",
-            params=params,
-        )
+        organization_id, project_id = self._scope()
+        method, path, request = query_request(organization_id, project_id, query)
+        response = await self._client._request(method, path, **request)
 
         data = response.json()
         if isinstance(data, list):
@@ -60,20 +54,11 @@ class AsyncSearchResource(AsyncBaseResource):
         if page < 1:
             raise ValueError("page must be 1 or greater")
 
-        params: Dict[str, Any] = {
-            "projects": project_ids,
-            "PageNumber": page,
-            "PageSize": page_size,
-        }
-        if text_search:
-            params["textSearch"] = text_search
-
-        response = await self._client._request(
-            "POST",
-            f"/organizations/{self._client.config.organization_id}/query/records/advanced/paginated",
-            params=params,
-            json=filters,
+        organization_id, _ = self._scope()
+        method, path, request = advanced_request(
+            organization_id, project_ids, filters, text_search, page, page_size
         )
+        response = await self._client._request(method, path, **request)
 
         return self._parse_paginated_results(response.json())
 
@@ -129,16 +114,9 @@ class AsyncSearchResource(AsyncBaseResource):
         items: List[Item] = []
         page = 1
         while len(items) < limit:
-            response = await self._client._request(
-                "GET",
-                f"/organizations/{self._client.config.organization_id}/query/records/paginated",
-                params={
-                    "projectIds": [self._client.config.project_id],
-                    "sortBy": paging.SORT_DATE_NEW,
-                    "PageNumber": page,
-                    "PageSize": page_size,
-                },
-            )
+            organization_id, project_id = self._scope()
+            method, path, request = recent_request(organization_id, project_id, page, page_size)
+            response = await self._client._request(method, path, **request)
             result = self._parse_paginated_results(response.json())
             items.extend(result.items)
             # An empty page ends paging even if the server claims a next one, so a server

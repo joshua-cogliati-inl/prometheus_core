@@ -467,7 +467,7 @@ async def test_search_query_payloads_and_parsing_match_between_sync_and_async():
     assert sync_client.calls[0] == (
         "GET",
         "/organizations/1/query/records",
-        {"params": {"userQuery": "sample", "projectIds": [2]}},
+        {"params": {"userQuery": "sample", "projectIds": [2], "hideArchived": False}},
     )
     assert sync_result.items[0] == async_result.items[0]
     assert async_result.items[0].properties == {"kind": "search"}
@@ -522,6 +522,7 @@ async def test_advanced_query_payloads_and_parsing_match_between_sync_and_async(
                 "textSearch": "sample",
             },
             "json": filters,
+            "headers": {"Content-Type": "application/json"},
         },
     )
     assert sync_result == async_result

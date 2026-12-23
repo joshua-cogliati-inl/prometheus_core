@@ -12,15 +12,90 @@
 
 """Search resource for synchronous operations."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from deeplynx_nexus_client.api.query import (
+    api_filter_records,
+    api_get_records_paginated,
+    api_query_builder_records_paginated,
+)
 from deeplynx_nexus_client.api.record import api_get_records_by_tags
-from deeplynx_nexus_client.models import QueryRecordViewResponseDto
+from deeplynx_nexus_client.models import CustomQueryRequestDto, QueryRecordViewResponseDto
 from ..exceptions import StorageClientError
 from ..models.item import Item
 from ..models.pagination import Page, PageInfo
 from .. import paging
+from ..nexus_routing import generated_request
 from ..paging import parse_paginated
 from .base import BaseResource
+
+Request = Tuple[str, str, Dict[str, Any]]
+
+
+def query_request(organization_id: int, project_id: int, query: str) -> Request:
+    """The simple-search request as ``(method, path, request kwargs)``.
+
+    ``hideArchived`` is a required parameter of the generated operation; it is sent as false,
+    which is what the server assumed when the old hand-built request left it out.
+    """
+    return generated_request(
+        api_filter_records,
+        organization_id,
+        user_query=query,
+        project_ids=[project_id],
+        hide_archived=False,
+    )
+
+
+def _filter_body(component: Dict[str, Any]) -> CustomQueryRequestDto:
+    """One filter component as a ``CustomQueryRequestDto``, whatever the case of its keys.
+
+    ``{"Filter": ..., "Operator": ..., "Value": ..., "Connector": ...}`` is accepted as well as
+    the camelCase names. A key the DTO does not know is kept and sent as it was given.
+    """
+    return CustomQueryRequestDto.from_dict(
+        {(key.lower() if key.lower() in _FILTER_KEYS else key): v for key, v in component.items()}
+    )
+
+
+_FILTER_KEYS = frozenset({"connector", "filter", "operator", "value", "json"})
+
+
+def advanced_request(
+    organization_id: int,
+    project_ids: List[int],
+    filters: List[Dict[str, Any]],
+    text_search: Optional[str],
+    page: int,
+    page_size: int,
+) -> Request:
+    """The advanced-search request as ``(method, path, request kwargs)``.
+
+    An empty or missing ``text_search`` is left out of the query string.
+    """
+    kwargs: Dict[str, Any] = {}
+    if text_search:
+        kwargs["text_search"] = text_search
+    return generated_request(
+        api_query_builder_records_paginated,
+        organization_id,
+        body=[_filter_body(component) for component in filters],
+        projects=list(project_ids),
+        page_number=page,
+        page_size=page_size,
+        **kwargs,
+    )
+
+
+def recent_request(organization_id: int, project_id: int, page: int, page_size: int) -> Request:
+    """One page of the newest-first record listing as ``(method, path, request kwargs)``."""
+    return generated_request(
+        api_get_records_paginated,
+        organization_id,
+        project_ids=[project_id],
+        sort_by=paging.SORT_DATE_NEW,
+        page_number=page,
+        page_size=page_size,
+    )
 
 
 class SearchResource(BaseResource):
@@ -44,16 +119,9 @@ class SearchResource(BaseResource):
                 print(item.name)
             ```
         """
-        params = {
-            "userQuery": query,
-            "projectIds": [self._client.config.project_id],
-        }
-
-        response = self._client._request(
-            "GET",
-            f"/organizations/{self._client.config.organization_id}/query/records",
-            params=params,
-        )
+        organization_id, project_id = self._scope()
+        method, path, request = query_request(organization_id, project_id, query)
+        response = self._client._request(method, path, **request)
 
         data = response.json()
 
@@ -91,20 +159,11 @@ class SearchResource(BaseResource):
         if page < 1:
             raise ValueError("page must be 1 or greater")
 
-        params: Dict[str, Any] = {
-            "projects": project_ids,
-            "PageNumber": page,
-            "PageSize": page_size,
-        }
-        if text_search:
-            params["textSearch"] = text_search
-
-        response = self._client._request(
-            "POST",
-            f"/organizations/{self._client.config.organization_id}/query/records/advanced/paginated",
-            params=params,
-            json=filters,
+        organization_id, _ = self._scope()
+        method, path, request = advanced_request(
+            organization_id, project_ids, filters, text_search, page, page_size
         )
+        response = self._client._request(method, path, **request)
 
         return self._parse_paginated_results(response.json())
 
@@ -191,16 +250,9 @@ class SearchResource(BaseResource):
         items: List[Item] = []
         page = 1
         while len(items) < limit:
-            response = self._client._request(
-                "GET",
-                f"/organizations/{self._client.config.organization_id}/query/records/paginated",
-                params={
-                    "projectIds": [self._client.config.project_id],
-                    "sortBy": paging.SORT_DATE_NEW,
-                    "PageNumber": page,
-                    "PageSize": page_size,
-                },
-            )
+            organization_id, project_id = self._scope()
+            method, path, request = recent_request(organization_id, project_id, page, page_size)
+            response = self._client._request(method, path, **request)
             result = self._parse_paginated_results(response.json())
             items.extend(result.items)
             # An empty page ends paging even if the server claims a next one, so a server
